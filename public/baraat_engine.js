@@ -4903,6 +4903,21 @@
       .adm-file-queue { display:grid; gap:6px; margin-top:10px; max-height:210px; overflow-y:auto; }
       .adm-file-chip { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; border-radius:9px; border:1px solid var(--line); background:var(--soft); font-size:12.5px; }
       .adm-file-status { margin-top:10px; padding:9px 11px; border-radius:10px; border:1px solid var(--line); background:var(--soft); font-size:12.5px; line-height:1.85; }
+      /* جستجوی هوشمند سوالات آزمون‌ها بر اساس متن و شماره فایل اکسل */
+      .ex-qsearch-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+      .ex-qsearch-wrap { position:relative; flex:1; min-width:230px; max-width:560px; }
+      .ex-qsearch-wrap input { width:100%; padding-left:34px; }
+      .ex-qsearch-clear { position:absolute; left:7px; top:50%; transform:translateY(-50%); border:none; background:var(--soft); color:var(--muted); width:22px; height:22px; border-radius:50%; cursor:pointer; font-size:12px; display:flex; align-items:center; justify-content:center; padding:0; }
+      .ex-qsearch-clear:hover { color:var(--text); background:var(--line); }
+      .ex-qsearch-results { display:grid; gap:10px; margin-bottom:16px; }
+      .ex-qsearch-hit { border:1px solid var(--line); border-right:4px solid var(--main); border-radius:14px; background:var(--panel); padding:12px 14px; display:grid; gap:8px; }
+      .ex-qsearch-mark { background:rgba(245,158,11,.28); color:inherit; border-radius:4px; padding:0 3px; font-weight:800; }
+      /* پنجره باز و بسته شونده کارنامه‌ها و آزمون‌های شروع‌شده در پایین بخش آزمون‌ها */
+      .ex-results-drawer { padding:0 !important; overflow:hidden; }
+      .ex-results-head { width:100%; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:14px 16px; background:transparent; border:none; color:var(--text); font-family:inherit; cursor:pointer; text-align:right; transition:background .15s ease; }
+      .ex-results-head:hover { background:var(--soft); }
+      .ex-results-body { padding:0 16px 16px; border-top:1px solid var(--line); padding-top:12px; }
+      .ex-results-drawer.collapsed .ex-results-body { display:none; }
     `;
     document.head.appendChild(st);
   }
@@ -6081,8 +6096,17 @@
     if (box) box.innerHTML = renderAdminAttemptsInnerHtml();
   };
 
+  let examResultsPanelOpen = false;
+  window.toggleExamResultsPanel = function(forceState) {
+    const prevY = window.scrollY;
+    examResultsPanelOpen = typeof forceState === 'boolean' ? forceState : !examResultsPanelOpen;
+    if (window.renderExamsHub) window.renderExamsHub();
+    window.scrollTo(0, prevY);
+  };
+
   window.setStudentResultsModeFilter = function(val) {
     studentResultsModeFilter = (val === 'timed' || val === 'prep') ? val : 'all';
+    examResultsPanelOpen = true;
     if (window.renderExamsHub) window.renderExamsHub();
   };
 
@@ -6666,7 +6690,11 @@
 
   window.selectMainTitleEnc = function(encName) {
     const nextTitle = decodeURIComponent(encName || '');
-    if (nextTitle !== selectedMainTitle) examTopicFilter = 'all';
+    if (nextTitle !== selectedMainTitle) {
+      examTopicFilter = 'all';
+      examHubQuery = '';
+      examSearchLimit = 30;
+    }
     examHubSection = 'exams';
     selectedMainTitle = nextTitle;
     syncStudentsSubTabsActive();
@@ -6770,6 +6798,7 @@
     if (kind === 'chapter') examHubFilterChapter = val || 'all';
     if (kind === 'q') {
       examHubQuery = String(val || '');
+      examSearchLimit = 30;
       clearTimeout(_examSearchDebT);
       _examSearchDebT = setTimeout(() => window.renderExamsHub(), 120);
       return;
@@ -6777,6 +6806,257 @@
     if (kind === 'view') examHubSubViewMode = val || 'auto';
     window.renderExamsHub();
   };
+
+  const examSearchExpanded = {};
+  let examSearchLimit = 30;
+
+  window.clearExamHubSearch = function() {
+    examHubQuery = '';
+    examSearchLimit = 30;
+    window.renderExamsHub();
+    const inp = document.getElementById('examHubSearchInp');
+    if (inp) inp.focus();
+  };
+
+  window.toggleExamSearchHit = function(qId) {
+    const prevY = window.scrollY;
+    examSearchExpanded[qId] = !examSearchExpanded[qId];
+    window.renderExamsHub();
+    window.scrollTo(0, prevY);
+  };
+
+  window.showMoreExamSearchHits = function() {
+    const prevY = window.scrollY;
+    examSearchLimit += 50;
+    window.renderExamsHub();
+    window.scrollTo(0, prevY);
+  };
+
+  window.openSearchedQuestionInRunner = function(encMain, encTopic, qId) {
+    window.openMainTitleRunner(encMain, 'study', encTopic, 'all');
+    setTimeout(() => {
+      if (window.examJumpToQ && qId) window.examJumpToQ(qId);
+    }, 110);
+  };
+
+  window.openSearchedQuestionInAdminEditor = function(examId, subjId, qId) {
+    if (!window.isAdmin) return;
+    editingQuestionId = qId || null;
+    window.openExamQuestionsEditor(examId, subjId);
+  };
+
+  function normExamSearchStr(s) {
+    return toEn(String(s || ''))
+      .replace(/[يى]/g, 'ی')
+      .replace(/ك/g, 'ک')
+      .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+      .replace(/\u200c/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function highlightExamSearchText(text, rawQuery) {
+    const safe = esc(text || '');
+    const qNorm = normExamSearchStr(rawQuery);
+    if (!qNorm) return safe;
+    const rawTokens = [...new Set(
+      qNorm
+        .replace(/^(?:#|سوال|سؤال|شماره|تست|ردیف|رديف|row|no\.?)\s+/i, '')
+        .split(' ')
+        .map(t => t.trim())
+        .filter(t => t.length >= 2 || /^\d+$/.test(t))
+    )];
+    if (!rawTokens.length) return safe;
+    const escRx = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [];
+    rawTokens.forEach(tok => {
+      patterns.push(escRx(tok));
+      if (/[0-9]/.test(tok)) patterns.push(escRx(toFa(tok)));
+    });
+    try {
+      const rx = new RegExp('(' + patterns.join('|') + ')', 'gi');
+      return safe.replace(rx, '<mark class="ex-qsearch-mark">$1</mark>');
+    } catch (e) {
+      return safe;
+    }
+  }
+
+  function searchExamQuestions(rawQuery, mainTitleScope) {
+    const qNorm = normExamSearchStr(rawQuery);
+    if (!qNorm) return [];
+    const numOnlyMatch = qNorm.match(/^(?:#|سوال|سؤال|شماره|شماره سوال|تست|ردیف|رديف|row|no\.?|q)?\s*(\d+)$/i);
+    const excelNumTarget = numOnlyMatch ? numOnlyMatch[1] : '';
+    const isRowOnlyHint = /^(?:ردیف|رديف|row)\s*\d+$/i.test(qNorm);
+    const tokens = qNorm.split(' ').filter(Boolean);
+
+    const exams = mainTitleScope ? getExamsForMainTitle(mainTitleScope) : getVisibleExams();
+    const hits = [];
+    exams.forEach(ex => {
+      const mainT = getExamMainTitle(ex);
+      let qIdxInExam = 0;
+      (ex.subjects || []).forEach(sb => {
+        (sb.questions || []).forEach(q => {
+          qIdxInExam++;
+          const topicName = String(q.chapter || ex.topicTitle || sb.name || 'سوالات عمومی').trim();
+          const csvNumNorm = toEn(String(q.csvQuestionNum || '')).trim();
+          const csvRowNorm = (q.csvRowIndex && Number(q.csvRowIndex) > 0) ? String(q.csvRowIndex) : '';
+          const idxNorm = String(qIdxInExam);
+
+          let score = 0;
+          let matchKind = 'text';
+
+          if (excelNumTarget) {
+            if (!isRowOnlyHint && csvNumNorm && csvNumNorm === excelNumTarget) {
+              score = 130;
+              matchKind = 'excel_num';
+            } else if (csvRowNorm && csvRowNorm === excelNumTarget) {
+              score = 120;
+              matchKind = 'excel_row';
+            } else if (!isRowOnlyHint && !csvNumNorm && idxNorm === excelNumTarget) {
+              score = 100;
+              matchKind = 'exam_idx';
+            } else if (!isRowOnlyHint && idxNorm === excelNumTarget) {
+              score = 85;
+              matchKind = 'exam_idx';
+            } else {
+              const stemN = normExamSearchStr(q.q);
+              const optN = normExamSearchStr((q.options || []).join(' '));
+              const expN = normExamSearchStr(q.exp);
+              if (stemN.includes(excelNumTarget)) score = 50;
+              else if (optN.includes(excelNumTarget)) score = 35;
+              else if (expN.includes(excelNumTarget)) score = 25;
+            }
+          } else {
+            const stemN = normExamSearchStr(q.q);
+            const optN = normExamSearchStr((q.options || []).join(' '));
+            const expN = normExamSearchStr(q.exp);
+            const metaN = normExamSearchStr([mainT, ex.title, topicName, q.sourceLabel, q.csvFileName].join(' '));
+            const numHay = [csvNumNorm, csvRowNorm, idxNorm].filter(Boolean).join(' ');
+            const fullHay = stemN + ' ' + optN + ' ' + expN + ' ' + metaN + ' ' + numHay;
+            const allMatch = tokens.every(tok => fullHay.includes(tok));
+            if (allMatch) {
+              score = 30;
+              if (stemN.includes(qNorm)) score += 60;
+              else if (tokens.every(tok => stemN.includes(tok))) score += 40;
+              if (optN.includes(qNorm)) score += 25;
+              if (tokens.some(tok => /^\d+$/.test(tok) && (csvNumNorm === tok || csvRowNorm === tok))) {
+                score += 45;
+                matchKind = 'excel_num';
+              }
+            }
+          }
+
+          if (score > 0) {
+            hits.push({
+              score,
+              matchKind,
+              examId: ex.id,
+              examTitle: ex.title || mainT,
+              mainTitle: mainT,
+              subjId: sb.id,
+              topicName,
+              isPremium: !!ex.isPremium,
+              isHidden: ex.isPublished === false,
+              qIdxInExam,
+              q
+            });
+          }
+        });
+      });
+    });
+
+    hits.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const na = Number(toEn(String(a.q.csvQuestionNum || a.qIdxInExam || 0))) || 0;
+      const nb = Number(toEn(String(b.q.csvQuestionNum || b.qIdxInExam || 0))) || 0;
+      return na - nb;
+    });
+    return hits;
+  }
+
+  function renderExamQuestionSearchResultsHtml(hits, rawQuery, userIsVip, scopeLabel) {
+    const qTrim = String(rawQuery || '').trim();
+    if (!qTrim) return '';
+    if (!hits.length) {
+      return `
+        <div class="surface-box" style="padding:12px 14px; border-radius:12px; margin-bottom:14px;">
+          <div class="muted small">🔍 هیچ سوالی با عبارت یا شماره «<b>${esc(qTrim)}</b>»${scopeLabel ? ` در «${esc(scopeLabel)}»` : ''} پیدا نشد.</div>
+        </div>
+      `;
+    }
+    const visibleHits = hits.slice(0, examSearchLimit);
+    return `
+      <div class="ex-qsearch-results">
+        <div class="row between" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <div style="font-size:13.5px; font-weight:800; color:var(--text);">
+            🔍 نتایج جستجوی سوالات${scopeLabel ? ` در «${esc(scopeLabel)}»` : ''}:
+            <span class="pill done">${toFa(hits.length)} سوال پیدا شد</span>
+          </div>
+          <button type="button" class="btn small" onclick="clearExamHubSearch()">✕ پاک کردن جستجو</button>
+        </div>
+        ${visibleHits.map(hit => {
+          const q = hit.q;
+          const locked = hit.isPremium && !userIsVip;
+          const isExp = !!examSearchExpanded[q.id];
+          const encMain = encodeURIComponent(hit.mainTitle);
+          const encTopic = encodeURIComponent(hit.topicName);
+          const rightIdx = Number(q.answer || 0);
+          const rightOptText = (q.options || [])[rightIdx] || '';
+          const excelNumTxt = q.csvQuestionNum
+            ? (`شماره اکسل: ${toFa(q.csvQuestionNum)}` + (q.csvRowIndex && String(q.csvRowIndex) !== String(q.csvQuestionNum) ? ` (ردیف ${toFa(q.csvRowIndex)})` : ''))
+            : (q.csvRowIndex ? `ردیف اکسل: ${toFa(q.csvRowIndex)}` : `شماره سوال: ${toFa(hit.qIdxInExam)}`);
+          return `
+            <article class="ex-qsearch-hit">
+              <div class="row between" style="gap:6px; flex-wrap:wrap; align-items:center;">
+                <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
+                  <span class="art-tag">📘 ${esc(hit.mainTitle)}</span>
+                  <span class="pill">📑 ${esc(hit.topicName)}</span>
+                  <span class="pill done" title="${esc(q.csvFileName ? 'فایل منبع: ' + q.csvFileName : excelNumTxt)}">🔢 ${esc(excelNumTxt)}</span>
+                  ${formatExamSourceBadgeHtml(q.sourceLabel)}
+                  ${hit.isHidden ? `<span class="ex-vis-badge hid">🙈 مخفی</span>` : ''}
+                  ${locked ? `<span class="ex-vip-badge">🔒 VIP</span>` : ''}
+                </div>
+                <div class="row" style="gap:6px; flex-wrap:wrap;">
+                  ${locked
+                    ? `<button type="button" class="btn small primary" onclick="openSearchedQuestionInRunner('${encMain}', '${encTopic}', '${q.id}')">🔒 اشتراک VIP</button>`
+                    : `
+                      <button type="button" class="btn small primary" onclick="openSearchedQuestionInRunner('${encMain}', '${encTopic}', '${q.id}')">📖 باز کردن در تمرین</button>
+                      <button type="button" class="btn small" onclick="toggleExamSearchHit('${q.id}')">${isExp ? '▲ بستن پاسخ' : '👁 مشاهده پاسخ'}</button>
+                    `}
+                  ${window.isAdmin ? `<button type="button" class="btn small" onclick="openSearchedQuestionInAdminEditor('${hit.examId}', '${hit.subjId}', '${q.id}')">✏️ ویرایش</button>` : ''}
+                </div>
+              </div>
+              <div class="exam-q-stem" style="margin:0; font-size:14px; line-height:1.85;">${highlightExamSearchText(q.q, qTrim)}</div>
+              ${(!locked && isExp) ? `
+                <div class="exam-options-list" style="margin-top:4px;">
+                  ${(q.options || []).map((opt, oi) => {
+                    if (!opt) return '';
+                    const isRight = oi === rightIdx;
+                    return `
+                      <div class="exam-opt-btn ${isRight ? 'correct' : ''}" style="cursor:default;">
+                        <span class="exam-opt-letter">${EXAM_LETTERS[oi] || toFa(oi + 1)}</span>
+                        <span>${highlightExamSearchText(opt, qTrim)}${isRight ? ' <small style="font-weight:800;">✓ پاسخ صحیح</small>' : ''}</span>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+                <div class="exam-exp-box" style="margin-top:4px; padding:10px 12px;">
+                  <div><b>✅ پاسخ صحیح: گزینه ${EXAM_LETTERS[rightIdx] || toFa(rightIdx + 1)}</b>${rightOptText ? ` — ${esc(rightOptText)}` : ''}</div>
+                  ${q.exp ? `<div style="margin-top:6px;"><b>💡 پاسخ تشریحی:</b> ${formatExamExplanationHtml(q.exp, hit.topicName || hit.mainTitle)}</div>` : ''}
+                </div>
+              ` : ''}
+            </article>
+          `;
+        }).join('')}
+        ${hits.length > examSearchLimit ? `
+          <div style="text-align:center;">
+            <button type="button" class="btn small" onclick="showMoreExamSearchHits()">نمایش نتایج بیشتر (${toFa(hits.length - examSearchLimit)} مورد باقی‌مانده)</button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
 
   window.selectExamCategoryEnc = function(encCat) {
     window.setExamHubFilters('cat', decodeURIComponent(encCat || 'all'));
@@ -7595,11 +7875,11 @@
       window.syncAllFromSupabase(true);
     }
 
-    const qNorm = examHubQuery.trim().toLowerCase();
+    const qNorm = normExamSearchStr(examHubQuery);
     const filteredGroups = groupsAll.filter(g => {
       if (!qNorm) return true;
-      if (g.name.toLowerCase().includes(qNorm)) return true;
-      return g.topics.some(t => t.name.toLowerCase().includes(qNorm));
+      if (normExamSearchStr(g.name).includes(qNorm)) return true;
+      return g.topics.some(t => normExamSearchStr(t.name).includes(qNorm));
     });
 
     const userIsVip = isCurrentUserVip();
@@ -7825,6 +8105,11 @@
       const mainFilteredCount = filterQuestionsByPracticeMode(allMainQs, examTopicFilter, progMap).length;
       const encMain = encodeURIComponent(selectedMainTitle);
       const anyLocked = topics.some(ch => ch.hasPremium) && !userIsVip;
+      const scopedHits = examHubQuery.trim() ? searchExamQuestions(examHubQuery, selectedMainTitle) : [];
+      const qNormScoped = normExamSearchStr(examHubQuery);
+      const visibleTopics = qNormScoped
+        ? topics.filter(ch => normExamSearchStr(ch.name).includes(qNormScoped) || scopedHits.some(h => h.topicName === ch.name))
+        : topics;
 
       mainBodyHtml = `
         <div class="ex-breadcrumb">
@@ -7833,17 +8118,27 @@
           <span class="ex-crumb-btn active">📘 ${esc(selectedMainTitle)} (${toFa(totalSubjQ)} سوال · ${toFa(topics.length)} سرفصل)</span>
           ${window.isAdmin ? `
             <div class="row" style="gap:6px; margin-right:auto; flex-wrap:wrap;">
-              <button type="button" class="btn small primary" onclick="openMultiExamFileImportModal('${esc(selectedMainTitle)}')">📥 افزودن فایل زیر این عنوان</button>
+              <button type="button" class="btn small primary" onclick="openMultiExamFileImportModal(decodeURIComponent('${encMain}'))">📥 افزودن فایل زیر این عنوان</button>
               <button type="button" class="btn small" onclick="adminRenameMainTitle('${encMain}')">✎ تغییر عنوان اصلی</button>
             </div>
           ` : ''}
         </div>
 
+        ${totalSubjQ ? `
+          <div class="ex-qsearch-bar">
+            <div class="ex-qsearch-wrap">
+              <input id="examHubSearchInp" value="${esc(examHubQuery)}" placeholder="جستجو در «${esc(selectedMainTitle)}» بر اساس متن سوال یا شماره سوال اکسل (مثلاً ۴۵)..." oninput="setExamHubFilters('q', this.value)">
+              ${examHubQuery ? `<button type="button" class="ex-qsearch-clear" title="پاک کردن" onclick="clearExamHubSearch()">✕</button>` : ''}
+            </div>
+          </div>
+          ${renderExamQuestionSearchResultsHtml(scopedHits, examHubQuery, userIsVip, selectedMainTitle)}
+        ` : ''}
+
         ${!totalSubjQ ? `
           <div class="empty-glass-card" style="margin:24px auto;">
             <div class="empty-icon">📑</div>
             <h3>هنوز سوالی زیر «${esc(selectedMainTitle)}» ثبت نشده است</h3>
-            ${window.isAdmin ? `<div style="margin-top:14px;"><button type="button" class="btn primary" onclick="openMultiExamFileImportModal('${esc(selectedMainTitle)}')">📥 ورود فایل اکسل/CSV برای این عنوان</button></div>` : ''}
+            ${window.isAdmin ? `<div style="margin-top:14px;"><button type="button" class="btn primary" onclick="openMultiExamFileImportModal(decodeURIComponent('${encMain}'))">📥 ورود فایل اکسل/CSV برای این عنوان</button></div>` : ''}
           </div>
         ` : `
           <div class="ex-filter-bar">
@@ -7871,10 +8166,11 @@
             </div>
           </div>
 
+          ${visibleTopics.length ? `
           <div style="margin-bottom:16px;">
-            <div style="font-size:13.5px; font-weight:800; color:var(--text); margin-bottom:8px;">📑 سرفصل‌ها و مباحث «${esc(selectedMainTitle)}» (${toFa(topics.length)} سرفصل):</div>
+            <div style="font-size:13.5px; font-weight:800; color:var(--text); margin-bottom:8px;">📑 سرفصل‌ها و مباحث «${esc(selectedMainTitle)}» (${toFa(visibleTopics.length)} سرفصل):</div>
             <div class="ex-topic-grid">
-              ${topics.map(ch => {
+              ${visibleTopics.map(ch => {
                 const encCh = encodeURIComponent(ch.name);
                 const chProg = calcQuestionsProgressStats(ch.questions, progMap);
                 const chFilteredCount = filterQuestionsByPracticeMode(ch.questions, examTopicFilter, progMap).length;
@@ -7898,6 +8194,7 @@
               }).join('')}
             </div>
           </div>
+          ` : ''}
         `}
 
         ${window.isAdmin ? `
@@ -7910,22 +8207,27 @@
         ` : ''}
       `;
     } else {
-      // سطح ۱: فقط عناوین اصلی (تمیز و خلوت)
+      // سطح ۱: عناوین اصلی + جستجوی سراسری در متن و شماره سوال اکسل
+      const globalHits = examHubQuery.trim() ? searchExamQuestions(examHubQuery, '') : [];
       mainBodyHtml = `
-        ${groupsAll.length > 3 ? `
-          <div style="margin-bottom:12px;">
-            <input id="examHubSearchInp" value="${esc(examHubQuery)}" placeholder="جستجوی عنوان اصلی یا نام سرفصل..." style="width:100%; max-width:380px;" oninput="setExamHubFilters('q', this.value)">
+        ${groupsAll.length ? `
+          <div class="ex-qsearch-bar">
+            <div class="ex-qsearch-wrap">
+              <input id="examHubSearchInp" value="${esc(examHubQuery)}" placeholder="جستجو بر اساس متن سوال، شماره سوال اکسل (مثلاً ۴۵)، عنوان یا سرفصل..." oninput="setExamHubFilters('q', this.value)">
+              ${examHubQuery ? `<button type="button" class="ex-qsearch-clear" title="پاک کردن" onclick="clearExamHubSearch()">✕</button>` : ''}
+            </div>
           </div>
+          ${renderExamQuestionSearchResultsHtml(globalHits, examHubQuery, userIsVip, '')}
         ` : ''}
 
-        ${!filteredGroups.length ? `
+        ${(!filteredGroups.length && !globalHits.length) ? `
           <div class="empty-glass-card" style="margin:24px auto;">
             <div class="empty-icon">📝</div>
-            <h3>${groupsAll.length ? 'عنوانی با این جستجو پیدا نشد' : 'هنوز آزمونی بارگذاری نشده است'}</h3>
-            <p>${groupsAll.length ? 'عبارت جستجو را تغییر دهید.' : 'مدیر می‌تواند با انتخاب عنوان اصلی و فایل CSV/اکسل اولین آزمون را وارد کند.'}</p>
+            <h3>${groupsAll.length ? 'عنوان یا سوالی با این جستجو پیدا نشد' : 'هنوز آزمونی بارگذاری نشده است'}</h3>
+            <p>${groupsAll.length ? 'عبارت جستجو یا شماره سوال را تغییر دهید.' : 'مدیر می‌تواند با انتخاب عنوان اصلی و فایل CSV/اکسل اولین آزمون را وارد کند.'}</p>
             ${window.isAdmin ? `<div style="margin-top:16px;"><button type="button" class="btn primary" onclick="openMultiExamFileImportModal()">📥 ورود فایل اکسل / CSV</button></div>` : ''}
           </div>
-        ` : `
+        ` : (filteredGroups.length ? `
           <div class="ex-folder-grid">
             ${filteredGroups.map(g => {
               const encName = encodeURIComponent(g.name);
@@ -7951,10 +8253,11 @@
               `;
             }).join('')}
           </div>
-        `}
+        ` : '')}
       `;
     }
 
+    const latestRes = resultsAll.length ? resultsAll[0] : null;
     root.innerHTML = `
       <div class="panel">
         <div class="panel-head">
@@ -7976,40 +8279,52 @@
       </div>
 
       ${resultsAll.length ? `
-        <div class="panel">
-          <div class="panel-head">
+        <div class="panel ex-results-drawer ${examResultsPanelOpen ? '' : 'collapsed'}">
+          <button type="button" class="ex-results-head" onclick="toggleExamResultsPanel()">
             <div>
-              <h2>📊 کارنامه‌ها و گزارش‌های من</h2>
-              <div class="muted small">شامل کارنامه آزمون‌های زمان‌دار و گزارش تصحیح‌شده حالت آمادگی (حذف سوابق فقط توسط مدیر مجاز است)</div>
+              <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+                <h2 style="margin:0; font-size:15.5px;">📊 کارنامه‌ها و آزمون‌های شروع‌شده</h2>
+                <span class="pill done">${toFa(resultsAll.length)} مورد</span>
+                ${resultsTimedCount ? `<span class="pill">⏱ ${toFa(resultsTimedCount)} زمان‌دار</span>` : ''}
+                ${resultsPrepCount ? `<span class="pill">📖 ${toFa(resultsPrepCount)} آمادگی</span>` : ''}
+              </div>
+              <div class="muted small" style="margin-top:4px;">
+                ${examResultsPanelOpen
+                  ? 'شامل کارنامه آزمون‌های زمان‌دار و گزارش تصحیح‌شده حالت آمادگی (حذف سوابق فقط توسط مدیر مجاز است)'
+                  : (latestRes ? `آخرین فعالیت: ${esc(latestRes.examTitle)}${latestRes.scopeLabel ? ' · ' + esc(latestRes.scopeLabel) : ''} (تراز ${toFa(latestRes.netPct)}٪)` : 'برای مشاهده لیست کارنامه‌ها و آزمون‌های شروع‌شده کلیک کنید')}
+              </div>
             </div>
-            <div class="row" style="gap:6px; flex-wrap:wrap;">
+            <span class="btn small ${examResultsPanelOpen ? '' : 'primary'}" style="pointer-events:none;">${examResultsPanelOpen ? '▲ بستن پنجره' : '▼ باز کردن پنجره'}</span>
+          </button>
+          <div class="ex-results-body">
+            <div class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:12px;">
               <button type="button" class="btn small ${studentResultsModeFilter === 'all' ? 'primary' : ''}" onclick="setStudentResultsModeFilter('all')">همه (${toFa(resultsAll.length)})</button>
               <button type="button" class="btn small ${studentResultsModeFilter === 'timed' ? 'primary' : ''}" onclick="setStudentResultsModeFilter('timed')">⏱ زمان‌دار (${toFa(resultsTimedCount)})</button>
               <button type="button" class="btn small ${studentResultsModeFilter === 'prep' ? 'primary' : ''}" onclick="setStudentResultsModeFilter('prep')">📖 حالت آمادگی (${toFa(resultsPrepCount)})</button>
             </div>
-          </div>
-          <div style="display:grid; gap:10px;">
-            ${resultsFiltered.length ? resultsFiltered.slice(0, 25).map(r => {
-              const isPrep = r.mode === 'prep';
-              return `
-                <div class="row between surface-box" style="padding:12px 16px; border-radius:14px; flex-wrap:wrap; gap:10px;">
-                  <div>
-                    <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
-                      <b style="font-size:14.5px; color:var(--text);">${esc(r.examTitle)} ${r.scopeLabel ? '· ' + esc(r.scopeLabel) : ''}</b>
-                      <span class="ex-mode-badge ${isPrep ? 'prep' : 'timed'}">${isPrep ? '📖 حالت آمادگی' : '⏱ زمان‌دار'}</span>
+            <div style="display:grid; gap:10px;">
+              ${resultsFiltered.length ? resultsFiltered.slice(0, 25).map(r => {
+                const isPrep = r.mode === 'prep';
+                return `
+                  <div class="row between surface-box" style="padding:12px 16px; border-radius:14px; flex-wrap:wrap; gap:10px;">
+                    <div>
+                      <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
+                        <b style="font-size:14.5px; color:var(--text);">${esc(r.examTitle)} ${r.scopeLabel ? '· ' + esc(r.scopeLabel) : ''}</b>
+                        <span class="ex-mode-badge ${isPrep ? 'prep' : 'timed'}">${isPrep ? '📖 حالت آمادگی' : '⏱ زمان‌دار'}</span>
+                      </div>
+                      <div class="muted small" style="margin-top:3px;">
+                        ${esc(r.dateLabel || '')} · صحیح: <b>${toFa(r.correct)}</b> · غلط: <b>${toFa(r.wrong)}</b> · نزده: <b>${toFa(r.blank)}</b> از ${toFa(r.total)}
+                      </div>
                     </div>
-                    <div class="muted small" style="margin-top:3px;">
-                      ${esc(r.dateLabel || '')} · صحیح: <b>${toFa(r.correct)}</b> · غلط: <b>${toFa(r.wrong)}</b> · نزده: <b>${toFa(r.blank)}</b> از ${toFa(r.total)}
+                    <div class="row" style="gap:8px; flex-wrap:wrap;">
+                      <span class="pill">خام: ${toFa(r.rawPct)}٪</span>
+                      <span class="pill done">تراز: ${toFa(r.netPct)}٪</span>
+                      <button type="button" class="btn small primary" onclick="openPastAttemptReview('${r.id}')">👁 پاسخ‌برگ (درست و غلط‌ها)</button>
                     </div>
                   </div>
-                  <div class="row" style="gap:8px; flex-wrap:wrap;">
-                    <span class="pill">خام: ${toFa(r.rawPct)}٪</span>
-                    <span class="pill done">تراز: ${toFa(r.netPct)}٪</span>
-                    <button type="button" class="btn small primary" onclick="openPastAttemptReview('${r.id}')">👁 پاسخ‌برگ (درست و غلط‌ها)</button>
-                  </div>
-                </div>
-              `;
-            }).join('') : '<div class="muted small surface-box">موردی در این دسته‌بندی ثبت نشده است.</div>'}
+                `;
+              }).join('') : '<div class="muted small surface-box">موردی در این دسته‌بندی ثبت نشده است.</div>'}
+            </div>
           </div>
         </div>
       ` : ''}
